@@ -1,4 +1,10 @@
-"""Public package surface for agent-control-fabric (v0.5.2)."""
+"""Public package surface for agent-control-fabric.
+
+`__version__` is the single source of truth for the version number. The CLI
+(`cli.py`) and the MCP server (`mcp_server.py`) both import it, and
+`tests/test_main_entry.py` asserts it matches `pyproject.toml`, so a release
+cannot ship with metadata and runtime disagreeing.
+"""
 
 __version__ = "0.5.2"
 

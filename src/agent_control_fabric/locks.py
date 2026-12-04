@@ -16,6 +16,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .jsonl_append import append_line
+
 
 def lock_dir() -> str:
     default_dir = os.path.join(
@@ -136,11 +138,7 @@ class ResourceLock:
         try:
             p = os.path.join(lock_dir(), "events.jsonl")
             payload = (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8")
-            fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_APPEND)
-            try:
-                os.write(fd, payload)
-            finally:
-                os.close(fd)
+            append_line(p, payload)
         except OSError:
             pass
 

@@ -148,7 +148,14 @@ class UIABackend:
 
         selector = action.parameters.get("selector")
         if not isinstance(selector, dict):
-            # No semantic selector supplied -> delegate to Win32Backend if coordinates exist
+            # No semantic selector -> refuse immediately, even if x/y coordinates
+            # are present (see tests/test_v04.py::...::no_sel, which passes
+            # x=10/y=10 and still expects `selector_required`). Coordinate-only
+            # actions are Win32Backend's job; delegation happens one layer up, in
+            # CompositeBackend (uia fails -> win32 runs, `fallback_from` records
+            # the origin). UIA also delegates internally, but only *after* a
+            # selector has resolved to a control and its patterns were rejected
+            # (the click/double_click coordinate fallback further down).
             return BackendResult(
                 status="failed",
                 action_id=action.action_id,

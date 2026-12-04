@@ -78,6 +78,25 @@ cd agent-control-fabric
 pip install -e .          # zero runtime dependencies
 ```
 
+### 1-Minute MCP Setup (Claude Desktop / Cursor / Antigravity / Windsurf)
+
+Add ACF to your `mcp_config.json` / `claude_desktop_config.json` — no extra dependencies required:
+
+```json
+{
+  "mcpServers": {
+    "agent-control-fabric": {
+      "command": "python",
+      "args": ["-m", "agent_control_fabric", "mcp"]
+    }
+  }
+}
+```
+
+Or run `acf mcp` directly. This exposes `acf_list_windows`, `acf_uia_observe`, `acf_capture_window_offscreen`, `acf_execute_background_action`, `acf_park_window`, `acf_locks_list`, `acf_todesk_status`, and `acf_retrospect` over stdio JSON-RPC 2.0.
+
+All tools are strictly local and background-only: `acf_todesk_status` is read-only local telemetry (processes/windows/config), and `acf_execute_background_action` hard-locks background delivery and rejects NUL-character text input. The NUL check lives in the Win32 backend (`invalid_text_input`) and runs before any text is injected. With the default `composite` backend the UIA layer is tried first, so text actions that carry no semantic selector fail earlier with `selector_required`; every backend's reason is returned together in `details.attempts`, so the underlying `invalid_text_input` is never hidden. Refusals that depend on how the caller shaped the request carry an actionable `details.hint` telling the caller exactly what to change: `selector_required` points at the selector dict or the composite/win32 escape hatch (plus `requested_backend`), and `unknown_key` explains the key format (combo keys like ctrl+alt+delete must be separate list items) and the supported key names.
+
 ## 30-second demo
 
 **中文（30 秒上手）**: `router.execute(act)` 后台执行点击——你的光标纹丝不动；
@@ -91,11 +110,13 @@ from agent_control_fabric.virtual_desktop import VirtualDesktop, run_on_virtual_
 router = ActionRouter(Win32Backend())
 act = Action(
     action_id="demo-1", agent_id="agent-a", source="semantic", kind="click",
-    target=Target(kind="window", pid=1234, window_id=5678),
+    target=Target(kind="window", pid=1234, window_id=5678),  # a real HWND
     parameters={"x": 40, "y": 12},
     delivery_mode="background",      # foreground is rejected by default
 )
-print(router.execute(act).status)    # executed — your cursor never moved
+print(router.execute(act).status)    # 'executed' when 5678 is a live window;
+                                     # 'failed' with 5678 as a placeholder —
+                                     # swap in a handle from `acf pc list-windows`
 
 # Or fully isolate agent windows on a separate desktop:
 with VirtualDesktop("acf-agents") as vd:
@@ -120,6 +141,7 @@ PYTHONPATH=src python -m agent_control_fabric retrospect
 
 | Command | What it does |
 |---|---|
+| `acf --version` | Print the installed version and exit (read from the package, not a literal in the CLI) |
 | `acf normalize` | Normalize third-party actions (coordinate / DSL-string / semantic) into the canonical format |
 | `acf run FILE` | Execute a canonical action file against `uia` / `win32` / `cua-driver` / `composite` / `dry-run` backends |
 | `acf run FILE --no-foreground` | Hard-block every foreground / window-raising action (overrides `--allow-foreground`); setting `ACF_NO_FOREGROUND=1` enforces the same at environment level |
@@ -136,7 +158,7 @@ PYTHONPATH=src python -m agent_control_fabric retrospect
 | `src/agent_control_fabric/` | All runtime code: `models` / `normalize` / `router` / `backends` / `win32_backend` / `uia_backend` / `capture` / `layout` / `locks` / `virtual_desktop` / `todesk` / `cloudpc` / `retrospect` / `verification` / `cli` |
 | `tests/` | Unit tests, stdlib `unittest`, no fixtures outside the process |
 | `examples/two-agents.json` | Minimal two-agent concurrent-run example (`acf run ... --dry-run`) |
-| `RETROSPECT_BACKLOG.json` | Live output of `acf retrospect` + the next-iteration backlog |
+| `RETROSPECT_BACKLOG.json` | Local (gitignored) snapshot of bare `acf retrospect` — a trailing `--limit 200` window, not all-time — plus the next-iteration backlog |
 | `THIRD_PARTY.md` | Third-party integration boundaries (no vendored upstream code) |
 
 ## Safety Model
@@ -175,11 +197,18 @@ ActionRouter 默认 `no_foreground=True` 拦截 → 三后端 `check_foreground_
 ## Status
 
 Battle-tested in daily multi-agent desktop operation — the trajectory log holds
-~870 recorded real business actions all-time (test fixtures are excluded from
-the analysis: the most recent window ran at **100% success over 68 real
-actions, ~9.4 ms average latency, 0 slow actions, 0 focus-contention flags**;
-`RETROSPECT_BACKLOG.json`, regenerate with `acf retrospect`). Unit tests,
-zero deps.
+1,042 recorded real business actions all-time (2,509 test-fixture records are
+excluded from the analysis: **98.66% success — 1,028 succeeded / 13 failed /
+1 blocked — 49.4 ms average latency, 1,088 ms worst case, 5 slow actions,
+1 lock takeover** (2 further takeovers in the lock-audit log were unit-test
+fixtures and are excluded by the same rule as the trajectory metrics, reported
+separately as `excluded_test_takeovers`)). All trajectory figures are all-time
+over the full 3,551-record log; the takeover count comes from the separate
+lock-audit `events.jsonl` (4,286 records) and is likewise a trailing
+`--limit`-window statistic. Reproduce with `acf retrospect --limit 4000`, not
+bare `acf retrospect`, whose default `--limit 200` reports a trailing window
+(currently 166 real actions, 97.59%) and is *not* comparable to the numbers
+above. Unit tests, zero deps.
 Windows-first: UIA/Win32 backends need Windows; other modules are pure stdlib
 and cross-platform. CI runs the suite on Ubuntu + Windows (see Known limitations).
 

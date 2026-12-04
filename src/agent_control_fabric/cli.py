@@ -1,4 +1,9 @@
-"""Command-line entry point for agent-control-fabric (v0.5.2)."""
+"""Command-line entry point for agent-control-fabric.
+
+The version is deliberately not repeated here: it lives in `__version__` and is
+injected into the argparse description at runtime, so this docstring cannot
+drift out of sync with the packaged version.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ from .capture import capture_window_offscreen
 from .cloudpc import capture_cloudpc_offscreen, cloudpc_status, enqueue_cloudpc_a2a
 from .layout import PARKING_SLOTS, park_window_noactivate
 from .locks import active_keys, peek
+from .mcp_server import main as mcp_main
 from .models import Action, Target
 from .normalize import normalize_action
 from .policy import is_no_foreground_enforced
@@ -22,6 +28,7 @@ from .router import ActionRouter
 from .todesk import copy_files_to_clipboard, get_todesk_telemetry, prepare_sanitized_bundle
 from .uia_backend import UIABackend, observe_window_uia
 from .win32_backend import Win32Backend
+from . import __version__
 
 
 def _load_actions(path: str) -> list[Action]:
@@ -43,7 +50,13 @@ def _result_json(result: Any) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="acf", description="Agent Control Fabric CLI (v0.5.2)")
+    parser = argparse.ArgumentParser(prog="acf", description=f"Agent Control Fabric CLI (v{__version__})")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"acf {__version__}",
+        help="Print the installed ACF version and exit",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     # normalize
@@ -58,6 +71,14 @@ def main(argv: list[str] | None = None) -> int:
     normalize_parser.add_argument("--coord-space", choices=["pixel", "normalized_1000"], default="pixel")
     normalize_parser.add_argument("--window-width", type=int, default=None)
     normalize_parser.add_argument("--window-height", type=int, default=None)
+    normalize_parser.add_argument(
+        "--title-hint",
+        default=None,
+        help=(
+            "Window title used to re-resolve a stale HWND when the cached pid/window-id "
+            "no longer exists. Without it, ActionRouter's self-heal retry cannot trigger."
+        ),
+    )
 
     # run
     run_parser = sub.add_parser("run", help="Execute canonical actions against a backend")
@@ -122,8 +143,14 @@ def main(argv: list[str] | None = None) -> int:
     retro_parser.add_argument("--limit", type=int, default=200, help="Max recent trajectory records to analyze")
     retro_parser.add_argument("--slow-ms", type=float, default=500.0, help="Latency threshold in ms for slow action warning")
 
+    # mcp
+    sub.add_parser("mcp", help="Run built-in stdio MCP server for AI agents (Claude, Cursor, Antigravity, etc.)")
+
     args = parser.parse_args(argv)
     try:
+        if args.command == "mcp":
+            return mcp_main()
+
         if args.command == "retrospect":
             rep = run_retrospect(limit=args.limit, slow_threshold_ms=args.slow_ms)
             print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
@@ -138,7 +165,12 @@ def main(argv: list[str] | None = None) -> int:
             action = normalize_action(
                 args.source,
                 args.action,
-                target=Target(kind="window", pid=args.pid, window_id=args.window_id),
+                target=Target(
+                    kind="window",
+                    pid=args.pid,
+                    window_id=args.window_id,
+                    title_hint=args.title_hint,
+                ),
                 action_id=args.action_id,
                 agent_id=args.agent_id,
                 delivery_mode=args.delivery_mode,

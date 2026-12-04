@@ -10,9 +10,21 @@ import unittest
 
 from agent_control_fabric import cloudpc_status, enqueue_cloudpc_a2a
 
+try:
+    from ._isolation import IsolatedLockDirMixin
+except ImportError:  # direct script execution
+    from _isolation import IsolatedLockDirMixin
 
-class CloudpcA2ATests(unittest.TestCase):
+
+class CloudpcA2ATests(IsolatedLockDirMixin, unittest.TestCase):
+    """IsolatedLockDirMixin is mandatory: route_cloudpc_window_action() writes a
+    trajectory record on every run, and without the mixin each test run appends a
+    fake acf-cloudpc/MockWindow(1234/5678) record into the production
+    _locks/trajectories.jsonl, polluting retrospect business metrics.
+    """
+
     def setUp(self):
+        super().setUp()
         self.tmp = Path(tempfile.mkdtemp(prefix="acf_cloudpc_"))
 
     def test_enqueue_writes_inbox_jsonl(self):
@@ -70,6 +82,32 @@ class CloudpcA2ATests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["backend"], "dry-run")
         self.assertEqual(res["target"]["window_id"], 5678)
+        # r596: the discovered window title must survive into Target.title_hint,
+        # otherwise ActionRouter's stale-HWND self-heal can never fire on the
+        # cloudpc path (it re-resolves by title).
+        self.assertEqual(res["target"]["title_hint"], "MockWindow")
+
+    def test_route_cloudpc_window_action_title_hint_blank_is_none(self):
+        from agent_control_fabric.cloudpc import route_cloudpc_window_action
+        res = route_cloudpc_window_action(
+            kind="click",
+            parameters={"point": [100, 100]},
+            backend_mode="dry-run",
+            target_window={"pid": 1234, "window_id": 5678, "title": "   "},
+        )
+        self.assertTrue(res["ok"])
+        self.assertIsNone(res["target"].get("title_hint"))
+
+    def test_route_cloudpc_window_action_missing_title_is_none(self):
+        from agent_control_fabric.cloudpc import route_cloudpc_window_action
+        res = route_cloudpc_window_action(
+            kind="click",
+            parameters={"point": [100, 100]},
+            backend_mode="dry-run",
+            target_window={"pid": 1234, "window_id": 5678},
+        )
+        self.assertTrue(res["ok"])
+        self.assertIsNone(res["target"].get("title_hint"))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from agent_control_fabric import Action, Target, Win32Backend  # noqa: E402
 
+try:  # package-relative import, falling back to direct script execution
+    from ._isolation import IsolatedLockDirMixin  # noqa: E402
+except ImportError:
+    from _isolation import IsolatedLockDirMixin  # noqa: E402
+
 IS_WINDOWS = sys.platform == "win32"
 
 # ctypes.wintypes / WINFUNCTYPE / windll only exist on Windows; mirror the library
@@ -61,6 +66,9 @@ class _PumpedWindow(threading.Thread):
         self.hwnd: int | None = None
         self.ready = threading.Event()
         self._class = f"AcfKindsWC{id(self)}"
+        LRESULT = ctypes.c_ssize_t
+        user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        user32.DefWindowProcW.restype = LRESULT
         self._wndproc = WNDPROC(lambda h, m, w, l: user32.DefWindowProcW(h, m, w, l))
         self._tid: int | None = None
 
@@ -72,11 +80,22 @@ class _PumpedWindow(threading.Thread):
                         ("hCursor", ctypes.c_void_p), ("hbrBackground", wt.HBRUSH),
                         ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR)]
 
+        kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wt.HMODULE
+        user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+        user32.RegisterClassW.restype = wt.ATOM
+        user32.UnregisterClassW.argtypes = [wt.LPCWSTR, wt.HINSTANCE]
+        user32.UnregisterClassW.restype = wt.BOOL
         user32.CreateWindowExW.restype = wt.HWND
         user32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
                                            ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                            ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE,
                                            wt.LPVOID]
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+        user32.GetMessageW.restype = wt.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+        user32.DispatchMessageW.restype = ctypes.c_ssize_t
         self._tid = kernel32.GetCurrentThreadId()
 
         wc = WNDCLASSW()
@@ -148,6 +167,41 @@ class Win32UntestedKindsTests(unittest.TestCase):
         titles = [w.title for w in Win32Backend.list_windows("")]
         self.assertTrue(any(self.win.title in (t or "") for t in titles),
                         f"test window not enumerated; sample={titles[:5]}")
+
+
+@unittest.skipUnless(IS_WINDOWS, "Windows-only NUL rejection path")
+class Win32TypeNulGuardTests(IsolatedLockDirMixin, unittest.TestCase):
+    """UFO v3.0.10-inspired hardening: reject NUL characters in `type` text before
+    any WM_CHAR delivery (converted from upstream mobile MCP input validation).
+
+    Isolated lock dir: these actions go through ActionRouter/record_trajectory, so
+    without the mixin every run would append `invalid_text_input` failures with the
+    default `mcp-agent` id into the production trajectory log and skew retrospect.
+    """
+
+    def test_type_rejects_nul_characters_without_delivery(self):
+        backend = Win32Backend()
+        act = Action(
+            action_id="k-type-nul", agent_id="t", source="semantic", kind="type",
+            target=Target(kind="window", pid=1, window_id=0x12345678),  # fake hwnd: must never be touched
+            parameters={"text": "abc\x00def"}, delivery_mode="background",
+        )
+        res = backend.execute(act)
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.details.get("code"), "invalid_text_input")
+        self.assertIn("NUL", res.details.get("message", ""))
+
+    def test_type_with_nul_via_mcp_boundary_rejected(self):
+        """MCP layer must surface the NUL rejection as a structured failure, not an ok:true."""
+        from agent_control_fabric.mcp_server import acf_execute_background_action
+
+        res = acf_execute_background_action(
+            window_id=0x12345678, kind="type",
+            parameters={"text": "hi\x00there"}, backend="win32",
+        )
+        self.assertFalse(res.get("ok"))
+        self.assertEqual(res.get("status"), "failed")
+        self.assertEqual((res.get("details") or {}).get("code"), "invalid_text_input")
 
 
 if __name__ == "__main__":

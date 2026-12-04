@@ -199,6 +199,47 @@ class BackendTests(unittest.TestCase):
         res = CompositeBackend([Failing(), Failing()]).execute(_action())
         self.assertEqual((res.status, res.backend), ("failed", "boom"))
 
+    def test_composite_reports_every_backend_failure_reason(self):
+        """A vaguer first failure must not hide a specific one from a fallback.
+
+        Real case: uia answers `selector_required` before win32 ever inspects the
+        text, so win32's `invalid_text_input` (the actual cause) was invisible.
+        """
+
+        class Vague:
+            name = "vague"
+
+            def execute(self, action):
+                return BackendResult("failed", action.action_id, self.name,
+                                     {"code": "selector_required"})
+
+        class Specific:
+            name = "specific"
+
+            def execute(self, action):
+                return BackendResult("failed", action.action_id, self.name,
+                                     {"code": "invalid_text_input"})
+
+        res = CompositeBackend([Vague(), Specific()]).execute(_action())
+        # Contract preserved: first backend still owns the reported outcome.
+        self.assertEqual((res.status, res.backend), ("failed", "vague"))
+        self.assertEqual(res.details["code"], "selector_required")
+        # But the specific reason is no longer lost.
+        codes = [a["code"] for a in res.details["attempts"]]
+        self.assertEqual(codes, ["selector_required", "invalid_text_input"])
+        self.assertIn("invalid_text_input", codes)
+
+    def test_composite_success_does_not_carry_attempts(self):
+        class Failing:
+            name = "boom"
+
+            def execute(self, action):
+                return BackendResult("failed", action.action_id, self.name, {"code": "x"})
+
+        res = CompositeBackend([Failing(), DryRunBackend()]).execute(_action())
+        self.assertEqual(res.status, "executed")
+        self.assertNotIn("attempts", res.details)
+
 
 if __name__ == "__main__":
     unittest.main()

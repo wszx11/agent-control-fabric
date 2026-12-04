@@ -12,10 +12,12 @@ Security discipline:
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes
 import hashlib
 import json
 import os
 import re
+import shutil
 import time
 import zipfile
 from dataclasses import asdict, dataclass
@@ -49,9 +51,36 @@ class ToDeskTelemetry:
     is_connected: bool
 
 
+def _resolve_todesk_exe() -> str:
+    """Resolve ToDesk executable path from env, PATH, or standard install locations."""
+    env_path = os.environ.get("ACF_TODESK_PATH") or os.environ.get("TODESK_PATH")
+    if env_path and os.path.exists(env_path):
+        return env_path
+    which_path = shutil.which("ToDesk") or shutil.which("ToDesk.exe")
+    if which_path:
+        return which_path
+    candidates = [
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "ToDesk", "ToDesk.exe"),
+        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "ToDesk", "ToDesk.exe"),
+        r"D:\ToDesk\ToDesk.exe",
+    ]
+    for cand in candidates:
+        if os.path.exists(cand):
+            return cand
+    return candidates[0]
+
+
+def _resolve_todesk_config(install_path: str) -> Path:
+    """Resolve ToDesk config.ini path from env or beside the resolved executable."""
+    env_cfg = os.environ.get("ACF_TODESK_CONFIG") or os.environ.get("TODESK_CONFIG")
+    if env_cfg:
+        return Path(env_cfg)
+    return Path(install_path).parent / "config.ini"
+
+
 def get_todesk_telemetry() -> ToDeskTelemetry:
     """Scan and inspect local ToDesk processes, configuration, and windows."""
-    install_path = r"D:\ToDesk\ToDesk.exe"
+    install_path = _resolve_todesk_exe()
     installed = os.path.exists(install_path)
 
     pids: List[int] = []
@@ -69,38 +98,39 @@ def get_todesk_telemetry() -> ToDeskTelemetry:
     remote_target_id: Optional[str] = None
     is_connected = False
 
-    user32 = ctypes.windll.user32
-    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    if os.name == "nt" and hasattr(ctypes, "windll"):
+        user32 = ctypes.windll.user32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
 
-    def _enum(hwnd: int, _lparam: Any) -> bool:
-        pid = ctypes.wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value in pids:
-            vis = bool(user32.IsWindowVisible(hwnd))
-            n = user32.GetWindowTextLengthW(hwnd)
-            buf = ctypes.create_unicode_buffer(n + 1)
-            user32.GetWindowTextW(hwnd, buf, n + 1)
-            title = buf.value
-            c_buf = ctypes.create_unicode_buffer(80)
-            user32.GetClassNameW(hwnd, c_buf, 80)
-            cls_name = c_buf.value
-            rc = ctypes.wintypes.RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(rc))
-            rect = (rc.left, rc.top, rc.right, rc.bottom)
+        def _enum(hwnd: int, _lparam: Any) -> bool:
+            pid = ctypes.wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in pids:
+                vis = bool(user32.IsWindowVisible(hwnd))
+                n = user32.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                title = buf.value
+                c_buf = ctypes.create_unicode_buffer(80)
+                user32.GetClassNameW(hwnd, c_buf, 80)
+                cls_name = c_buf.value
+                rc = ctypes.wintypes.RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(rc))
+                rect = (rc.left, rc.top, rc.right, rc.bottom)
 
-            windows.append(
-                ToDeskWindow(
-                    hwnd=hwnd,
-                    title=title,
-                    class_name=cls_name,
-                    pid=pid.value,
-                    rect=rect,
-                    visible=vis,
+                windows.append(
+                    ToDeskWindow(
+                        hwnd=hwnd,
+                        title=title,
+                        class_name=cls_name,
+                        pid=pid.value,
+                        rect=rect,
+                        visible=vis,
+                    )
                 )
-            )
-        return True
+            return True
 
-    user32.EnumWindows(WNDENUMPROC(_enum), 0)
+        user32.EnumWindows(WNDENUMPROC(_enum), 0)
 
     for w in windows:
         if w.class_name == "H-SMILE-FRAME":
@@ -119,7 +149,7 @@ def get_todesk_telemetry() -> ToDeskTelemetry:
                     remote_target_id = w.title
 
     # Read config.ini if available for saved remote targets
-    cfg_path = Path(r"D:\ToDesk\config.ini")
+    cfg_path = _resolve_todesk_config(install_path)
     if not remote_target_id and cfg_path.exists():
         try:
             txt = cfg_path.read_text(encoding="utf-8", errors="replace")

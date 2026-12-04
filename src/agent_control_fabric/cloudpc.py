@@ -348,7 +348,12 @@ def route_cloudpc_window_action(
             "reason": "ToDesk remote session window is not open or not discoverable",
         }
 
-    target = Target(kind="window", pid=int(win["pid"]), window_id=int(win["window_id"]))
+    target = Target(
+        kind="window",
+        pid=int(win["pid"]),
+        window_id=int(win["window_id"]),
+        title_hint=(str(win.get("title") or "").strip() or None),
+    )
     drv = resolve_cua_driver_path(driver_path)
 
     backend: Backend

@@ -176,6 +176,25 @@ class Win32Backend:
         self.allow_foreground = allow_foreground
 
     @staticmethod
+    def resolve_window(title_hint: str) -> Optional[WindowInfo]:
+        """Re-resolve a live window by title after a cached HWND went stale.
+
+        Exact title match wins; falls back to the first visible case-insensitive
+        substring match. Returns None when nothing matches — callers must treat
+        that as unresolved (fail closed), never guess a different window.
+        """
+        if not title_hint:
+            return None
+        wins = Win32Backend.list_windows(title_substr=title_hint, include_empty=False)
+        for w in wins:
+            if w.title == title_hint:
+                return w
+        for w in wins:
+            if title_hint.lower() in w.title.lower():
+                return w
+        return None
+
+    @staticmethod
     def list_windows(title_substr: str = "", include_empty: bool = False) -> List[WindowInfo]:
         results: List[WindowInfo] = []
         fg = user32.GetForegroundWindow() or 0
@@ -316,6 +335,21 @@ class Win32Backend:
         kind = action.kind
         params = action.parameters
 
+        if kind == "type":
+            text = str(params.get("text", params.get("content", "")))
+            if "\x00" in text:
+                # Fail fast BEFORE any window touch (converted from UFO v3.0.10
+                # mobile-MCP input validation: NUL chars must never reach input).
+                return BackendResult(
+                    status="failed",
+                    action_id=action.action_id,
+                    backend=self.name,
+                    details={
+                        "code": "invalid_text_input",
+                        "message": "text contains NUL characters; not supported by WM_CHAR input",
+                    },
+                )
+
         if kind == "wait":
             secs = max(0.0, float(params.get("time", params.get("seconds", 0.5))))
             time.sleep(secs)
@@ -335,13 +369,22 @@ class Win32Backend:
                 details={"code": "missing_window_id", "message": "action target missing window_id"},
             )
 
+        # Observability (r537): the WM_NULL liveness heartbeat inside
+        # _check_target uses SendMessageTimeoutW with a 1500ms budget; on a
+        # busy message pump it blocks synchronously and was the confirmed
+        # root cause of the 1088ms slow click (trajectory line 3380,
+        # w14-zone-tg-login, 2026-11-16). Record its wall time so future
+        # slow actions can be attributed precisely instead of guessed.
+        t_check = time.perf_counter()
         err = self._check_target(hwnd)
+        check_ms = round((time.perf_counter() - t_check) * 1000.0, 2)
         if err:
             return BackendResult(
                 status="failed",
                 action_id=action.action_id,
                 backend=self.name,
-                details={"code": "target_unavailable", "message": err, "hwnd": hwnd},
+                details={"code": "target_unavailable", "message": err, "hwnd": hwnd,
+                         "target_check_ms": check_ms},
             )
 
         if kind in ("press", "type", "click", "double_click", "right_click"):
@@ -410,6 +453,7 @@ class Win32Backend:
                     "hwnd": hwnd,
                     "dispatch": "SendMessageW" if use_sync else "PostMessageW",
                     "restored_iconic": restored,
+                    "target_check_ms": check_ms,
                 },
             )
 
@@ -427,7 +471,8 @@ class Win32Backend:
                 status="executed",
                 action_id=action.action_id,
                 backend=self.name,
-                details={"tool": "type", "chars_sent": sent, "hwnd": hwnd},
+                details={"tool": "type", "chars_sent": sent, "hwnd": hwnd,
+                         "target_check_ms": check_ms},
             )
 
         if kind in ("press", "key", "hotkey"):
@@ -450,7 +495,8 @@ class Win32Backend:
                 status="executed",
                 action_id=action.action_id,
                 backend=self.name,
-                details={"tool": "key", "keys": keys, "hwnd": hwnd},
+                details={"tool": "key", "keys": keys, "hwnd": hwnd,
+                         "target_check_ms": check_ms},
             )
 
         if kind == "scroll":
@@ -471,7 +517,8 @@ class Win32Backend:
                 status="executed",
                 action_id=action.action_id,
                 backend=self.name,
-                details={"tool": "scroll", "direction": direction, "amount": amount, "hwnd": hwnd},
+                details={"tool": "scroll", "direction": direction, "amount": amount, "hwnd": hwnd,
+                         "target_check_ms": check_ms},
             )
 
         if kind == "drag":
@@ -493,7 +540,8 @@ class Win32Backend:
                 status="executed",
                 action_id=action.action_id,
                 backend=self.name,
-                details={"tool": "drag", "from": (fx, fy), "to": (tx, ty), "steps": steps, "hwnd": hwnd},
+                details={"tool": "drag", "from": (fx, fy), "to": (tx, ty), "steps": steps, "hwnd": hwnd,
+                         "target_check_ms": check_ms},
             )
 
         return BackendResult(

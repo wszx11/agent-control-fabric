@@ -213,17 +213,30 @@ class CompositeBackend:
 
     def execute(self, action: Action) -> BackendResult:
         first_result: BackendResult | None = None
+        attempts: list[dict] = []
         for i, b in enumerate(self.backends):
             res = b.execute(action)
             if i == 0:
                 first_result = res
+            attempts.append({
+                "backend": res.backend,
+                "status": res.status,
+                "code": (res.details or {}).get("code"),
+            })
             if res.status in ("executed", "verified"):
                 if i > 0 and first_result is not None:
                     res.details["fallback_from"] = first_result.backend
                 return res
+        # Every backend failed. The first backend's result stays the reported
+        # outcome (existing contract), but the reasons from the later backends
+        # are attached too: without them a more specific diagnosis from a
+        # fallback backend (e.g. win32's invalid_text_input) is silently
+        # replaced by an earlier, vaguer one (e.g. uia's selector_required).
+        if first_result is not None:
+            first_result.details.setdefault("attempts", attempts)
         return first_result or BackendResult(
             status="failed",
             action_id=action.action_id,
             backend=self.name,
-            details={"code": "all_backends_failed"},
+            details={"code": "all_backends_failed", "attempts": attempts},
         )

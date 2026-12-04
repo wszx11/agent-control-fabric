@@ -29,13 +29,20 @@ class ActionValidationError(ValueError):
 
 @dataclass(frozen=True)
 class Target:
-    """A logical execution target; window targets are always exact."""
+    """A logical execution target; window targets are always exact.
+
+    ``title_hint`` is an optional recovery aid only: when a cached HWND goes
+    stale (target process restarted), the router can re-resolve a live window
+    by title. It never participates in lock_key and never widens what an
+    action may touch — the re-resolved window must still match the hint.
+    """
 
     kind: str
     pid: int | None = None
     window_id: int | None = None
     session_id: str | None = None
     tab_id: str | None = None
+    title_hint: str | None = None
 
     def __post_init__(self) -> None:
         kind = str(self.kind).strip().lower()
@@ -44,6 +51,10 @@ class Target:
             raise ActionValidationError(
                 f"unsupported target kind {self.kind!r}; use window or browser"
             )
+        hint = self.title_hint
+        if hint is not None:
+            hint = str(hint).strip() or None
+            object.__setattr__(self, "title_hint", hint)
         if kind == "window":
             if not isinstance(self.pid, int) or self.pid <= 0:
                 raise ActionValidationError("window target requires a positive pid")
@@ -68,11 +79,12 @@ class Target:
             window_id=value.get("window_id"),
             session_id=value.get("session_id") or value.get("session"),
             tab_id=value.get("tab_id"),
+            title_hint=value.get("title_hint"),
         )
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"kind": self.kind}
-        for key in ("pid", "window_id", "session_id", "tab_id"):
+        for key in ("pid", "window_id", "session_id", "tab_id", "title_hint"):
             value = getattr(self, key)
             if value is not None:
                 result[key] = value
