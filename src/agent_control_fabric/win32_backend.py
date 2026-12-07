@@ -171,9 +171,18 @@ class Win32Backend:
 
     name = "win32"
 
-    def __init__(self, *, char_pacing: float = 0.005, allow_foreground: bool = False):
+    def __init__(
+        self,
+        *,
+        char_pacing: float = 0.005,
+        allow_foreground: bool = False,
+        no_raise: bool = True,
+    ):
         self.char_pacing = char_pacing
         self.allow_foreground = allow_foreground
+        # post-action contract — the window must end where the human left
+        # it (re-minimized if it was minimized, demoted if it raised itself).
+        self.no_raise = bool(no_raise)
 
     @staticmethod
     def resolve_window(title_hint: str) -> Optional[WindowInfo]:
@@ -311,7 +320,26 @@ class Win32Backend:
             return "window message pump timed out (WM_NULL 1500ms)"
         return None
 
-    def execute(self, action: Action) -> BackendResult:
+    def _should_use_sync(self, window_class: str, params: Any) -> bool:
+        """Decide whether a click goes through the synchronous hover handshake.
+
+        Synchronous delivery (``SendMessageW``) enters the target's own message
+        procedure, which is exactly where an app can decide to activate itself.
+        Sciter/self-drawn windows need it to see the click at all, so their class
+        is always allowed; every other window only gets it when the caller both
+        asks (``sync``) and accepts the risk (``allow_sync_handshake``) — a bare
+        ``sync`` from an upstream planner cannot quietly opt a normal window in.
+        """
+        if window_class == "H-SMILE-FRAME":
+            return True
+        wants = bool(getattr(params, "get", lambda *_: None)("sync"))
+        if not wants:
+            return False
+        if not self.no_raise:
+            return True
+        return bool(getattr(params, "get", lambda *_: None)("allow_sync_handshake"))
+
+    def _execute_inner(self, action: Action) -> BackendResult:
         if action.target.kind != "window":
             return BackendResult(
                 status="blocked",
@@ -418,11 +446,14 @@ class Win32Backend:
             lp = _lparam(x, y)
             mk = MK_RBUTTON if button == "right" else (MK_MBUTTON if button == "middle" else MK_LBUTTON)
             wcls = self._window_class(hwnd)
-            use_sync = bool(params.get("sync")) or (wcls == "H-SMILE-FRAME")
+            use_sync = self._should_use_sync(wcls, params)
             send_fn = user32.SendMessageW if use_sync else user32.PostMessageW
             if use_sync:
-                # Sciter / custom-drawn windows require WM_MOUSEACTIVATE + WM_SETCURSOR + WM_MOUSEMOVE hover update
-                send_fn(hwnd, 0x0021, hwnd, (WM_LBUTTONDOWN << 16) | 1)
+                # Sciter / custom-drawn windows need a WM_MOUSEMOVE hover update
+                # before the click lands. WM_MOUSEACTIVATE is sent as a *query*
+                # with wParam=0 ("no window is being activated") so the app never
+                # learns that it is supposed to come forward.
+                send_fn(hwnd, 0x0021, 0, (WM_LBUTTONDOWN << 16) | 1)
                 send_fn(hwnd, 0x0020, hwnd, (WM_MOUSEMOVE << 16) | 1)
             send_fn(hwnd, WM_MOUSEMOVE, 0, lp)
             if use_sync:
@@ -550,3 +581,34 @@ class Win32Backend:
             backend=self.name,
             details={"code": "unsupported_action_kind", "kind": kind},
         )
+
+    # -- this release no-raise contract -------------------------------------------
+    def execute(self, action: Action) -> BackendResult:
+        """Run the action, then make sure the target is left where the human had it.
+
+        Background delivery itself never calls ``SetForegroundWindow``, but two
+        things still disturb the visible state: restoring a minimized window to
+        deliver input, and targets that raise themselves from their own message
+        handlers. ``focus.enforce`` undoes both — re-minimizes what was minimized
+        and hands the foreground back if the window grabbed it — and the outcome
+        is recorded under ``details["no_raise"]`` so a postmortem can prove it.
+        """
+        hwnd = action.target.window_id if action.target.kind == "window" else None
+        if not self.no_raise or not hwnd or action.kind == "wait":
+            return self._execute_inner(action)
+
+        from .focus import enforce, snapshot
+
+        pid = int(action.target.pid or 0)
+        snap = snapshot(hwnd)
+        result = self._execute_inner(action)
+        # Every terminal state that actually reached the window gets cleanup: a
+        # failed click still had to restore a minimized window to deliver input,
+        # so leaving it visible would be exactly the "window popped up" symptom.
+        # `blocked` means the policy stopped us before any window touch — nothing
+        # to undo, and the caller's contract expects a two-key refusal payload.
+        if result.status != "blocked":
+            result.details["no_raise"] = enforce(hwnd, snap, pid=pid)
+        return result
+
+

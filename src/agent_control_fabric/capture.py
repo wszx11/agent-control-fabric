@@ -117,11 +117,12 @@ def capture_window_offscreen(hwnd: int, out_path: str | Path) -> CaptureResult:
     if not user32.IsWindow(hwnd):
         return CaptureResult(False, hwnd, 0, 0, str(target), 0, 0.0, "hwnd is not a valid window")
 
-    # Restore if minimized (-32000) using SW_SHOWNOACTIVATE (4) so focus is NEVER stolen
-    Win32Backend_restore = False
-    if user32.IsIconic(hwnd):
+    # Restore if minimized (-32000) using SW_SHOWNOACTIVATE (4) so focus is NEVER stolen.
+    # remember that it was minimized and put it back afterwards — a capture
+    # is a read-only operation and must leave the desktop exactly as it found it.
+    was_iconic = bool(user32.IsIconic(hwnd))
+    if was_iconic:
         user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
-        Win32Backend_restore = True
 
     rc = wt.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
@@ -179,9 +180,17 @@ def capture_window_offscreen(hwnd: int, out_path: str | Path) -> CaptureResult:
             path=str(target),
             size_bytes=len(png_bytes),
             non_black_ratio=ratio,
-            detail="PrintWindow offscreen OK" + (" (restored iconic)" if Win32Backend_restore else ""),
+            detail="PrintWindow offscreen OK" + (" (restored iconic)" if was_iconic else ""),
         )
     finally:
+        if was_iconic:
+            # Put the window back to sleep: a background capture must not leave a
+            # minimized app sitting on screen afterwards.
+            try:
+                if not user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+            except Exception:
+                pass
         if old_obj:
             gdi32.SelectObject(hdc_mem, old_obj)
         if hbmp:
@@ -189,3 +198,4 @@ def capture_window_offscreen(hwnd: int, out_path: str | Path) -> CaptureResult:
         if hdc_mem:
             gdi32.DeleteDC(hdc_mem)
         user32.ReleaseDC(hwnd, hdc_win)
+

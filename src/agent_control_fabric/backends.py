@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -11,6 +12,9 @@ from typing import Any, Protocol
 from .models import Action, BackendResult
 from .policy import check_foreground_allowed
 from .win32_backend import Win32Backend
+
+# A console child process would flash a window over whatever the human is doing.
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 class Backend(Protocol):
@@ -81,10 +85,12 @@ class CuaDriverBackend:
         *,
         timeout: float = 30.0,
         allow_foreground: bool = False,
+        no_raise: bool = True,
     ) -> None:
         self.executable = executable
         self.timeout = timeout
         self.allow_foreground = allow_foreground
+        self.no_raise = bool(no_raise)
 
     def _payload(self, action: Action) -> dict[str, Any]:
         if action.target.kind != "window":
@@ -99,12 +105,16 @@ class CuaDriverBackend:
         return payload
 
     def _invoke(self, tool: str, payload: dict[str, Any]) -> tuple[int, str, str]:
+        kwargs: dict[str, Any] = {}
+        if CREATE_NO_WINDOW:
+            kwargs["creationflags"] = CREATE_NO_WINDOW
         completed = subprocess.run(
             [self.executable, "call", tool, json.dumps(payload, ensure_ascii=True)],
             capture_output=True,
             text=True,
             timeout=self.timeout,
             check=False,
+            **kwargs,
         )
         return completed.returncode, completed.stdout, completed.stderr
 
@@ -118,7 +128,7 @@ class CuaDriverBackend:
         except json.JSONDecodeError:
             return text
 
-    def execute(self, action: Action) -> BackendResult:
+    def _execute_inner(self, action: Action) -> BackendResult:
         if action.target.kind != "window":
             return BackendResult(
                 status="blocked",
@@ -199,6 +209,27 @@ class CuaDriverBackend:
             details={"tool": tool, "driver": decoded},
             raw=decoded,
         )
+
+    # -- no-raise contract -------------------------------------------------
+    def execute(self, action: Action) -> BackendResult:
+        """Run the driver call, then undo any activation the driver performed.
+
+        The external driver is a black box: it may use physical input or call
+        ``SetForegroundWindow`` itself. ACF cannot prevent that, but it can
+        notice and hand the foreground back, which is what ``focus.enforce`` does.
+        """
+        hwnd = action.target.window_id if action.target.kind == "window" else None
+        if not self.no_raise or not hwnd or action.kind == "wait":
+            return self._execute_inner(action)
+
+        from .focus import enforce, snapshot
+
+        pid = int(action.target.pid or 0)
+        snap = snapshot(hwnd)
+        result = self._execute_inner(action)
+        if result.status != "blocked":
+            result.details["no_raise"] = enforce(hwnd, snap, pid=pid)
+        return result
 
 
 class CompositeBackend:

@@ -5,6 +5,68 @@ All notable changes to Agent Control Fabric are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-07
+
+The "no window ever jumps to the front" release, plus the fusion of the legacy
+`computer-control-fabric` (ccfabric v0.1.0) planner stack.
+
+### Added
+
+- **No-raise contract (`focus.py`)**. The delivery path never called
+  `SetForegroundWindow`, yet three things still moved the controlled window:
+  restoring a minimized window to deliver input (it stayed visible afterwards),
+  targets that raise themselves from their own click/key handlers or
+  `WM_MOUSEACTIVATE`, and UIA providers that activate before dispatching a
+  pattern. Every backend now snapshots the window (foreground, minimized,
+  visible) before the action and restores it afterwards: minimized windows are
+  re-minimized, hidden windows are hidden again, and a window that grabbed the
+  foreground is handed back via minimize → `SW_SHOWNOACTIVATE` → `HWND_BOTTOM`.
+  The result of that restore is reported as `details["no_raise"]` on every
+  non-`blocked` result. `ACF_NO_RAISE=0` disables it.
+- **Plan layer (`planner_plan.py`)** fused from ccfabric: `Plan`/`Step` IR with
+  parsers for UI-TARS `Action:` lines, Agent-S prose, and UFO2 orchestrator JSON,
+  plus `plan_to_actions()` which converts a whole plan into canonical `Action`s.
+  Coordinate scaling is delegated to `normalize_action`, so there is still only
+  one scaling rule; UI-TARS `auto` space treats "all coords <= 1000" as
+  normalized-1000. New CLI: `acf plan-parse --format … --pid … --window-id …`.
+- **`VirtualBackend`** fused from ccfabric: deterministic in-memory backend with
+  client-rectangle checks (an off-rect click is refused instead of silently
+  logged), usable as an offline regression target.
+- **`RecorderVerifier`** fused from ccfabric: log-based verification (did the
+  text/keys/scrolls/clicks actually arrive) complementing the observation-based
+  verifier.
+- `docs/action-protocol.md` absorbed from the retired duplicate copy of the repo
+  and extended with the no-raise, plan-layer and failure contracts.
+
+### Changed
+
+- `Win32Backend` / `UIABackend` / `CuaDriverBackend` take `no_raise=True` and
+  wrap their dispatch in the contract (blocked actions are untouched: the policy
+  refused before any window was poked).
+- UIA selector fallback no longer forces `sync=True` for every window class; the
+  `WM_MOUSEACTIVATE` handshake is limited to `H-SMILE-FRAME` (Sciter/ToDesk), and
+  `WM_MOUSEACTIVATE` is now sent with `wParam=0` ("no window is being activated").
+  A caller-supplied `sync=true` on an ordinary window is ignored under the
+  contract unless `allow_sync_handshake=true` is also set.
+- `UserInputGuard` accepts `target_hwnd` / `target_pid`; the router passes them,
+  so a drift to an unrelated process (the human switching windows) is recorded
+  but never minimized. Guards without target identity keep the legacy recovery.
+- `capture.py` re-minimizes a window it had to restore for a screenshot.
+- `CuaDriverBackend` and `cloudpc.call_cua_driver_tool` start the driver with
+  `CREATE_NO_WINDOW` so no console flashes over the desktop.
+- `peek_cloudpc_screen` validates `mode` before touching the driver, and refuses
+  `bring_to_front=True` under the no-foreground policy instead of raising the
+  remote desktop.
+
+### Fixed
+
+- `test_cloudpc.test_peek_cloudpc_screen_unsupported_mode` hung for minutes: an
+  unsupported mode fell through to live window discovery and started a real
+  `cua-driver` that never answered. Mode validation now happens first; the
+  module runs in 1.9 s instead of timing out.
+- `test_self_heal` routed actions without the lock-dir isolation fixture, so a
+  direct run appended to the production trajectory log.
+
 ## [0.5.2] - 2026-11-14
 
 ### Added

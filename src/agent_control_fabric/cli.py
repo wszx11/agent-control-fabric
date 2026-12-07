@@ -22,6 +22,7 @@ from .locks import active_keys, peek
 from .mcp_server import main as mcp_main
 from .models import Action, Target
 from .normalize import normalize_action
+from .planner_plan import parse_plan, plan_to_actions
 from .policy import is_no_foreground_enforced
 from .retrospect import run_retrospect
 from .router import ActionRouter
@@ -58,6 +59,27 @@ def main(argv: list[str] | None = None) -> int:
         help="Print the installed ACF version and exit",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    # plan-parse (planner transcript -> canonical actions; fused from ccfabric)
+    plan_parser = sub.add_parser(
+        "plan-parse",
+        help="Parse a whole planner output (UI-TARS / Agent-S / UFO2) into canonical actions",
+    )
+    plan_parser.add_argument("--format", choices=["ui-tars", "agent-s", "ufo2"], required=True)
+    plan_parser.add_argument("--file", default="", help="Plan file path (default: read stdin)")
+    plan_parser.add_argument(
+        "--coord-space",
+        choices=["auto", "normalized_1000", "screen_px"],
+        default="auto",
+        help="UI-TARS coordinate space; 'auto' = all coords <=1000 are normalized_1000",
+    )
+    plan_parser.add_argument("--pid", type=int, required=True, help="Target window PID")
+    plan_parser.add_argument("--window-id", type=int, required=True, help="Target window HWND")
+    plan_parser.add_argument("--title-hint", default=None, help="Window title for stale-HWND self-heal")
+    plan_parser.add_argument("--agent-id", default="agent-cli")
+    plan_parser.add_argument("--action-id-prefix", default="plan-")
+    plan_parser.add_argument("--window-width", type=int, default=None)
+    plan_parser.add_argument("--window-height", type=int, default=None)
 
     # normalize
     normalize_parser = sub.add_parser("normalize", help="Normalize third-party actions to canonical format")
@@ -154,6 +176,48 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "retrospect":
             rep = run_retrospect(limit=args.limit, slow_threshold_ms=args.slow_ms)
             print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "plan-parse":
+            raw_plan = (
+                Path(args.file).read_text(encoding="utf-8")
+                if args.file
+                else sys.stdin.read()
+            )
+            parse_kwargs: dict[str, Any] = {}
+            if args.format == "ui-tars":
+                parse_kwargs["coordinate_space"] = args.coord_space
+            plan = parse_plan(raw_plan, args.format, **parse_kwargs)
+            wsize = (
+                (args.window_width, args.window_height)
+                if args.window_width and args.window_height
+                else None
+            )
+
+            def _target_for(_step: Any) -> Target:
+                return Target(
+                    kind="window",
+                    pid=args.pid,
+                    window_id=args.window_id,
+                    title_hint=args.title_hint,
+                )
+
+            actions = plan_to_actions(
+                plan,
+                target_factory=_target_for,
+                agent_id=args.agent_id,
+                action_id_prefix=args.action_id_prefix,
+                window_size=wsize,
+            )
+            print(json.dumps(
+                {
+                    "plan": plan.to_dict(),
+                    "actions": [a.to_dict() for a in actions],
+                    "action_count": len(actions),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ))
             return 0
 
         if args.command == "normalize":

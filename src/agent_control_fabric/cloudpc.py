@@ -65,6 +65,10 @@ def call_cua_driver_tool(
         cmd += ["--args", json.dumps(args, ensure_ascii=False)]
     for attempt in range(max(1, retries)):
         try:
+            run_kwargs: Dict[str, Any] = {}
+            if os.name == "nt":
+                # Never flash a console window over the human's desktop.
+                run_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
             p = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -72,6 +76,7 @@ def call_cua_driver_tool(
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout,
+                **run_kwargs,
             )
             raw = (p.stdout or "").strip()
             if raw:
@@ -236,6 +241,44 @@ def peek_cloudpc_screen(
     """
     out_file = Path(out_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # Validate the mode BEFORE touching any driver process: an unsupported mode
+    # used to fall through to window discovery + a live cua-driver call, which
+    # could hang for minutes on a driver that never answers.
+    if mode not in ("auto", "offscreen", "cua"):
+        return {
+            "ok": False,
+            "method": mode,
+            "error": f"unsupported mode {mode!r}; expected auto|offscreen|cua",
+            "image": None,
+            "bytes": 0,
+        }
+
+    # Raising a window is a foreground operation: the no-foreground policy owns
+    # that decision, not this helper. Refuse instead of quietly lifting the
+    # remote desktop over whatever the human is doing.
+    if bring_to_front:
+        from .policy import check_foreground_allowed, is_no_foreground_enforced
+        from .models import Action, Target
+
+        probe = Action(
+            action_id="cloudpc-peek-bring-to-front",
+            agent_id="acf-cloudpc",
+            source="cloudpc",
+            kind="click",
+            target=Target(kind="window", pid=1, window_id=1),
+            parameters={"bring_to_front": True},
+            delivery_mode="background",
+        )
+        allowed, reason = check_foreground_allowed(probe, allow_foreground=False)
+        if not allowed or is_no_foreground_enforced() is True:
+            return {
+                "ok": False,
+                "method": "policy",
+                "error": f"bring_to_front refused: {reason or 'no-foreground policy'}",
+                "image": None,
+                "bytes": 0,
+            }
 
     win = find_cloudpc_session_window(driver_path=driver_path)
 

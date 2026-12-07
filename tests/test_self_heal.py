@@ -20,6 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agent_control_fabric.models import Action, BackendResult, Target
 from agent_control_fabric.router import ActionRouter
 
+try:  # keep the production trajectory log out of direct runs
+    from ._isolation import IsolatedLockDirMixin
+except ImportError:
+    from _isolation import IsolatedLockDirMixin
+
 
 def _action(hint: Optional[str] = None, pid: int = 111, hwnd: int = 2222) -> Action:
     return Action(
@@ -103,7 +108,7 @@ class BrokenResolverBackend(StaleBackend):
         raise RuntimeError("resolver exploded")
 
 
-class SelfHealRetryTests(unittest.TestCase):
+class SelfHealRetryTests(IsolatedLockDirMixin, unittest.TestCase):
     def _router(self, backend: Any) -> ActionRouter:
         return ActionRouter(backend, no_foreground=True, focus_guard=False)
 

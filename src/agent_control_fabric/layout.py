@@ -85,13 +85,42 @@ def sample_input_state() -> InputSnapshot:
 class UserInputGuard:
     """Context/helper verifying that background actions neither steal focus nor move the cursor."""
 
-    def __init__(self, *, restore_foreground_on_drift: bool = True):
+    def __init__(
+        self,
+        *,
+        restore_foreground_on_drift: bool = True,
+        target_hwnd: int = 0,
+        target_pid: int = 0,
+    ):
         self.restore_foreground_on_drift = restore_foreground_on_drift
+        # When the caller tells us which window it is driving, a drift to any
+        # *other* process is almost certainly the human switching windows — the
+        # guard must not minimize it. 0 keeps the legacy "restore anything" mode
+        # for callers that cannot identify their target (e.g. a bare capture).
+        self.target_hwnd = int(target_hwnd or 0)
+        self.target_pid = int(target_pid or 0)
         self.before: InputSnapshot | None = None
         self.after: InputSnapshot | None = None
         self.drifted: bool = False
         self.drifted_restored: bool = False
         self.drifted_hwnd: int = 0
+        self.drift_owner_pid: int = 0
+
+    def _drift_is_ours(self, hwnd: int) -> bool:
+        """True when the drifted window plausibly belongs to the action we are guarding."""
+        if not self.target_hwnd:
+            return True  # legacy mode: no target information, keep old behaviour
+        if hwnd == self.target_hwnd:
+            return True
+        if self.target_pid:
+            try:
+                pid = wt.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                self.drift_owner_pid = int(pid.value or 0)
+                return self.drift_owner_pid == self.target_pid
+            except Exception:
+                return False
+        return False
 
     def __enter__(self) -> "UserInputGuard":
         self.before = sample_input_state()
@@ -110,7 +139,7 @@ class UserInputGuard:
         ):
             self.drifted = True
             self.drifted_hwnd = int(self.after.foreground_hwnd)
-            if self.restore_foreground_on_drift:
+            if self.restore_foreground_on_drift and self._drift_is_ours(self.drifted_hwnd):
                 # Yield activation back to the user's window without calling SetForegroundWindow:
                 # minimize the drifted background window briefly, then restore it with SW_SHOWNOACTIVATE(4) at HWND_BOTTOM.
                 drifted_hwnd = self.drifted_hwnd

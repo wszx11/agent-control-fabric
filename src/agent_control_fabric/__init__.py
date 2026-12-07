@@ -6,7 +6,7 @@
 cannot ship with metadata and runtime disagreeing.
 """
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 from .backends import CompositeBackend, CuaDriverBackend, DryRunBackend, FunctionBackend
 from .capture import CaptureResult, capture_window_offscreen
@@ -21,9 +21,21 @@ from .cloudpc import (
     route_cloudpc_window_action,
 )
 from .layout import InputSnapshot, PARKING_SLOTS, UserInputGuard, park_window_noactivate, sample_input_state
+from .focus import FocusSnapshot, NO_RAISE_ENV, demote_now, enforce, is_no_raise_enabled, snapshot
 from .locks import ResourceLock, active_keys, peek
 from .models import Action, ActionValidationError, BackendResult, Target
 from .normalize import DslAdapter, SemanticAdapter, CoordinateAdapter, normalize_action
+from .planner_plan import (
+    Plan,
+    Step,
+    parse_agent_s,
+    parse_plan,
+    parse_ufo2,
+    parse_ui_tars,
+    plan_to_actions,
+)
+from .recorder_verifier import RecorderVerifier
+from .virtual_backend import VirtualBackend, VirtualWindow
 from .policy import NO_FOREGROUND_ENV, check_foreground_allowed, is_foreground_request, is_no_foreground_enforced
 from .retrospect import RetrospectReport, is_test_record, record_trajectory, run_retrospect
 from .router import ActionRouter
@@ -50,6 +62,12 @@ __all__ = [
     "DryRunBackend",
     "FunctionBackend",
     "InputSnapshot",
+    "FocusSnapshot",
+    "NO_RAISE_ENV",
+    "demote_now",
+    "enforce",
+    "is_no_raise_enabled",
+    "snapshot",
     "ObservationVerifier",
     "PARKING_SLOTS",
     "ResourceLock",
@@ -74,6 +92,16 @@ __all__ = [
     "enqueue_cloudpc_a2a",
     "get_todesk_telemetry",
     "normalize_action",
+    "Plan",
+    "Step",
+    "parse_agent_s",
+    "parse_plan",
+    "parse_ufo2",
+    "parse_ui_tars",
+    "plan_to_actions",
+    "RecorderVerifier",
+    "VirtualBackend",
+    "VirtualWindow",
     "observe_window_uia",
     "park_window_noactivate",
     "peek",
@@ -84,3 +112,4 @@ __all__ = [
     "run_retrospect",
     "sample_input_state",
 ]
+

@@ -154,7 +154,15 @@ class ActionRouter:
             return result
 
         use_guard = self.focus_guard and action.kind != "wait" and action.target.kind == "window"
-        guard = UserInputGuard(restore_foreground_on_drift=True) if use_guard else None
+        guard = (
+            UserInputGuard(
+                restore_foreground_on_drift=True,
+                target_hwnd=int(action.target.window_id or 0),
+                target_pid=int(action.target.pid or 0),
+            )
+            if use_guard
+            else None
+        )
         if guard is not None:
             with guard:
                 result = self.backend.execute(action)

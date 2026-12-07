@@ -170,9 +170,40 @@ class NoForegroundPolicyTests(IsolatedLockDirMixin, unittest.TestCase):
         fg = res.details["focus_guard"]
         self.assertTrue(fg["checked"])
         self.assertTrue(fg["drifted"])
-        self.assertTrue(fg["drifted_restored"])
         self.assertEqual(fg["drifted_hwnd"], 222)
-        self.assertTrue(fg["focus_preserved"])
+        # v0.6.0: the router knows the action targets hwnd 200, so a drift to an
+        # unrelated window is treated as the human switching — hands off.
+        self.assertFalse(fg["drifted_restored"])
+        self.assertFalse(fake_user32.SetForegroundWindow.called)
+        self.assertFalse(fake_user32.ShowWindow.called)
+        self.assertFalse(fake_user32.SetWindowPos.called)
+
+    def test_direct_guard_without_target_still_restores_drift(self):
+        """Legacy mode (no target identity) keeps the minimize-and-park recovery."""
+        from agent_control_fabric import UserInputGuard
+
+        snaps = [
+            InputSnapshot(foreground_hwnd=111, cursor_x=10, cursor_y=20, user_idle_ms=5),
+            InputSnapshot(foreground_hwnd=222, cursor_x=10, cursor_y=20, user_idle_ms=5),
+            InputSnapshot(foreground_hwnd=111, cursor_x=10, cursor_y=20, user_idle_ms=5),
+        ]
+        fake_user32 = MagicMock()
+        fake_user32.IsWindow.return_value = True
+        fake_user32.GetWindowRect.return_value = True
+
+        with (
+            patch("agent_control_fabric.layout.IS_WINDOWS", True),
+            patch("agent_control_fabric.layout.user32", fake_user32),
+            patch("agent_control_fabric.layout.sample_input_state", side_effect=snaps),
+            patch("agent_control_fabric.layout.time.sleep"),
+        ):
+            with UserInputGuard(restore_foreground_on_drift=True) as guard:
+                pass
+
+        summary = guard.summary()
+        self.assertTrue(summary["drifted"])
+        self.assertTrue(summary["drifted_restored"])
+        self.assertEqual(summary["drifted_hwnd"], 222)
         self.assertFalse(fake_user32.SetForegroundWindow.called)
         fake_user32.ShowWindow.assert_any_call(222, 6)
         fake_user32.ShowWindow.assert_any_call(222, 4)

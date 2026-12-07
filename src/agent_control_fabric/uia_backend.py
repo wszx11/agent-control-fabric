@@ -98,10 +98,27 @@ class UIABackend:
         win32_fallback: Optional[Win32Backend] = None,
         max_depth: int = 18,
         allow_foreground: bool = False,
+        no_raise: bool = True,
     ):
-        self.win32 = win32_fallback or Win32Backend(allow_foreground=allow_foreground)
+        self.win32 = win32_fallback or Win32Backend(allow_foreground=allow_foreground, no_raise=no_raise)
         self.max_depth = max_depth
         self.allow_foreground = allow_foreground
+        self.no_raise = bool(no_raise)
+
+    @staticmethod
+    def _needs_sync(hwnd: int) -> bool:
+        """Sciter/custom-drawn windows need the synchronous hover handshake; nobody else.
+
+        the selector fallback used to force ``sync=True`` for *every*
+        window, which routed plain clicks (Chrome, Explorer, Electron apps...)
+        through SendMessageW + WM_MOUSEACTIVATE. That is both slower and the one
+        path where an app can decide to activate itself. Keep the handshake for
+        the window class that actually needs it.
+        """
+        try:
+            return Win32Backend._window_class(int(hwnd)) == "H-SMILE-FRAME"
+        except Exception:
+            return False
 
     def _find_control(
         self,
@@ -129,7 +146,7 @@ class UIABackend:
             return ctrl
         return None
 
-    def execute(self, action: Action) -> BackendResult:
+    def _execute_inner(self, action: Action) -> BackendResult:
         if action.target.kind != "window" or not action.target.window_id:
             return BackendResult(
                 status="blocked",
@@ -269,7 +286,11 @@ class UIABackend:
                         source=action.source,
                         kind=action.kind,
                         target=action.target,
-                        parameters={"x": cx, "y": cy, "sync": True},
+                        parameters={
+                            "x": cx,
+                            "y": cy,
+                            **({"sync": True} if self._needs_sync(hwnd) else {}),
+                        },
                         delivery_mode="background",
                     )
                     res = self.win32.execute(win32_act)
@@ -282,3 +303,30 @@ class UIABackend:
             backend=self.name,
             details={"code": "uia_dispatch_failed", "selector": selector},
         )
+
+    # -- this release no-raise contract -------------------------------------------
+    def execute(self, action: Action) -> BackendResult:
+        """Run the UIA action, then undo any activation the provider performed.
+
+        ``InvokePattern.Invoke()`` / ``SelectionItemPattern.Select()`` are
+        provider-implemented: several of them call ``SetForegroundWindow`` or
+        ``SetFocus`` before dispatching, which is exactly the "window jumped to
+        the front" symptom. Snapshot before, enforce after.
+        """
+        hwnd = action.target.window_id if action.target.kind == "window" else None
+        if not self.no_raise or not hwnd or action.kind == "wait":
+            return self._execute_inner(action)
+
+        from .focus import enforce, snapshot
+
+        pid = int(action.target.pid or 0)
+        snap = snapshot(hwnd)
+        result = self._execute_inner(action)
+        # Cleanup runs on every terminal state that reached the window, not only
+        # success: a provider that activated the window and then failed still
+        # moved the human's focus. A policy block never touched the window.
+        if result.status != "blocked":
+            result.details["no_raise"] = enforce(hwnd, snap, pid=pid)
+        return result
+
+

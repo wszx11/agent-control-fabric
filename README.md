@@ -1,4 +1,4 @@
-# Agent Control Fabric (ACF) (v0.5.2)
+# Agent Control Fabric (ACF) (v0.6.0)
 
 **Agents drive the computer. Humans keep the mouse.**
 
@@ -34,18 +34,24 @@ serialized by cross-process file leases.
 | Coordinate-based action dialect (normalized-1000 boxes) | common in visual GUI agents | Full parser for `click(start_box='[..]')` serializations, scaled to any window's client pixels |
 | String-call action DSL + alias dictionary | common in agent DSLs | AST-based parser, `left_click→click`, `input→type`, `sleep→wait`, … |
 | Semantic selectors `{"name","role"}` | accessibility-tree agents | Routed straight into Windows UI Automation: `InvokePattern`, `ValuePattern`, `SelectionItemPattern`, `TogglePattern` |
+| Whole-plan parsing (UI-TARS `Action:` lines / Agent-S prose / UFO2 orchestrator JSON → `Plan`/`Step` → `Action`) | fused from `computer-control-fabric` v0.1.0 | `planner_plan.py`: multi-step IR, normalized-1000 auto-detection, case-insensitive UFO2 keys; scaling still delegated to `normalize_action` |
+| Deterministic in-memory backend with client-rect checks | fused from `computer-control-fabric` v0.1.0 | `virtual_backend.py`: offline regression without a desktop; off-rect clicks are refused, not silently logged |
+| Recorder-based verification (typed text / keys / scrolls / clicks actually arrived) | fused from `computer-control-fabric` v0.1.0 | `recorder_verifier.py`: complements the observation-based verifier with a log-based one |
 | *(none of the above had this)* | **ACF** | Focus-safe Win32 backend: `PostMessageW`/`SendMessageW` with Sciter `H-SMILE-FRAME` hover handshake, per-monitor DPI aware |
 | *(none of the above had this)* | **ACF** | Cross-process `ResourceLock` (TOCTOU-hardened, dead-owner takeover) |
 | *(none of the above had this)* | **ACF** | Offscreen `PrintWindow(PW_RENDERFULLCONTENT)` capture + pure-stdlib PNG encoder |
 | *(none of the above had this)* | **ACF** | `CreateDesktop` virtual-desktop isolation: agent windows live on a separate desktop object, invisible to the human |
 | *(none of the above had this)* | **ACF** | Automated trajectory retrospect: action logs → bottleneck findings → next-iteration backlog |
+| *(none of the above had this)* | **ACF** | No-raise contract: after every action the controlled window ends where the human left it — minimized stays minimized, a window that grabbed the foreground is handed back (without `SetForegroundWindow`) |
 
 ## What you get
 
 **中文（功能一览）**:
 - **三方言统一**: 坐标框 / 调用串别名 / 语义选择器 → 一套动作协议，接哪个规划器都行
 - **多智能体·多"鼠标"**: 每个智能体的输入走自己的消息通道直达窗口，物理鼠键始终在人类手里
-- **窗口永不跳前台**: SW_SHOWNOACTIVATE 恢复 / SWP_NOACTIVATE 边条停靠 / 遮挡窗口离屏抓图
+- **窗口永不跳前台**: SW_SHOWNOACTIVATE 恢复 / SWP_NOACTIVATE 边条停靠 / 遮挡窗口离屏抓图；
+  动作结束后窗口回到原样——最小化过的重新最小化，抢了前台的立刻交还（`details.no_raise` 可审计）
+- **多规划器直插**: UI-TARS / Agent-S / UFO2 的整段输出直接解析成 Action 列表（`acf plan-parse`）
 - **真·虚拟桌面隔离**: agent 窗口建在独立 Windows 桌面对象上，人类桌面看不见它们
 - **自我改进**: 全量动作轨迹落盘，`acf retrospect` 自动产出瓶颈发现与下一轮迭代清单
 
@@ -66,6 +72,10 @@ serialized by cross-process file leases.
 - **Windows 10/11** for live control — the Win32/UIA backends, offscreen capture
   and virtual-desktop isolation are Windows-only by design.
 - **Python >= 3.11**, zero runtime dependencies (pure stdlib).
+- Optional extras, only for the features that need them: `uiautomation` for the
+  UIA backend, `psutil` for ToDesk process scanning, `pywin32` for CF_HDROP
+  clipboard staging. Without them those paths return a clear refusal instead of
+  silently degrading.
 - Off-Windows you can still use the dry-run backend, action normalization,
   cross-process locks, and trajectory retrospect — window-touching backends
   refuse to load on non-Windows hosts.
@@ -143,6 +153,7 @@ PYTHONPATH=src python -m agent_control_fabric retrospect
 |---|---|
 | `acf --version` | Print the installed version and exit (read from the package, not a literal in the CLI) |
 | `acf normalize` | Normalize third-party actions (coordinate / DSL-string / semantic) into the canonical format |
+| `acf plan-parse --format ui-tars\|agent-s\|ufo2 --pid P --window-id H` | Parse a whole planner transcript (file or stdin) into canonical actions; `--coord-space auto` treats "all coords <= 1000" as normalized-1000 |
 | `acf run FILE` | Execute a canonical action file against `uia` / `win32` / `cua-driver` / `composite` / `dry-run` backends |
 | `acf run FILE --no-foreground` | Hard-block every foreground / window-raising action (overrides `--allow-foreground`); setting `ACF_NO_FOREGROUND=1` enforces the same at environment level |
 | `acf locks list` / `acf locks peek KEY` | Inspect cross-process resource locks |
@@ -155,7 +166,8 @@ PYTHONPATH=src python -m agent_control_fabric retrospect
 
 | Path | Contents |
 |---|---|
-| `src/agent_control_fabric/` | All runtime code: `models` / `normalize` / `router` / `backends` / `win32_backend` / `uia_backend` / `capture` / `layout` / `locks` / `virtual_desktop` / `todesk` / `cloudpc` / `retrospect` / `verification` / `cli` |
+| `src/agent_control_fabric/` | All runtime code: `models` / `normalize` / `planner_plan` / `router` / `backends` / `virtual_backend` / `win32_backend` / `uia_backend` / `focus` / `capture` / `layout` / `locks` / `virtual_desktop` / `todesk` / `cloudpc` / `retrospect` / `verification` / `recorder_verifier` / `cli` |
+| `docs/action-protocol.md` | Wire format, no-raise contract, concurrency and failure contracts |
 | `tests/` | Unit tests, stdlib `unittest`, no fixtures outside the process |
 | `examples/two-agents.json` | Minimal two-agent concurrent-run example (`acf run ... --dry-run`) |
 | `RETROSPECT_BACKLOG.json` | Local (gitignored) snapshot of bare `acf retrospect` — a trailing `--limit 200` window, not all-time — plus the next-iteration backlog |
@@ -180,13 +192,26 @@ ActionRouter 默认 `no_foreground=True` 拦截 → 三后端 `check_foreground_
   backend additionally re-checks via `check_foreground_allowed`, and
   `acf run --no-foreground` overrides `--allow-foreground`.
 - Window restore uses `SW_SHOWNOACTIVATE` — **never** `SetForegroundWindow`.
+- **No-raise contract (`focus.py`)**: every action that reached a window is
+  followed by a state restore. A window that was minimized is re-minimized after
+  the input lands; one that was hidden is hidden again; one that raised itself
+  (own message handler, UIA provider, external driver) is handed back by
+  minimize → `SW_SHOWNOACTIVATE` → `HWND_BOTTOM`. The outcome is recorded as
+  `details["no_raise"]` on every non-`blocked` result, and `ACF_NO_RAISE=0`
+  disables it (not recommended).
+- Synchronous delivery (`SendMessageW` + `WM_MOUSEACTIVATE` handshake) enters the
+  target's own message procedure, so under the contract it is limited to
+  `H-SMILE-FRAME` (Sciter/ToDesk); a caller-supplied `sync=true` on any other
+  class is ignored unless it also passes `allow_sync_handshake=true`.
 - `UserInputGuard` snapshots foreground window + cursor position and verifies
-  both unchanged after every guarded block. If focus drifted while an action
-  ran, the guard only records it (`drifted` / `drifted_restored` /
-  `drifted_hwnd` in its summary); with `restore_foreground_on_drift=True` the
-  drifted window is minimized and re-shown with `SW_SHOWNOACTIVATE` at
-  `HWND_BOTTOM` — activation is yielded back without ever calling
-  `SetForegroundWindow`.
+  both unchanged after every guarded block. When the router knows the target
+  (`target_hwnd` / `target_pid`), a drift to an unrelated process is only
+  recorded (`drifted` / `drifted_hwnd` in the summary, without restoring) —
+  that is the human switching windows, not our action raising anything, and
+  minimizing the human's own window would be worse than the drift. Guards built
+  without target identity keep the legacy recovery: minimize the drifted window,
+  re-show it with `SW_SHOWNOACTIVATE` at `HWND_BOTTOM` — activation is yielded
+  back without ever calling `SetForegroundWindow`.
 - Sanitized bundle staging refuses `*password*`, `*.key*`, `*.pem`, `*.env`.
 - A2A mailbox ops are **deny-by-default** (`a2a_boundary.py`): only
   `branch_status_probe` is allowed, so a task asking for `run_script` is refused
@@ -196,24 +221,29 @@ ActionRouter 默认 `no_foreground=True` 拦截 → 三后端 `check_foreground_
 
 ## Status
 
-Battle-tested in daily multi-agent desktop operation — the trajectory log holds
-1,042 recorded real business actions all-time (2,509 test-fixture records are
-excluded from the analysis: **98.66% success — 1,028 succeeded / 13 failed /
-1 blocked — 49.4 ms average latency, 1,088 ms worst case, 5 slow actions,
-1 lock takeover** (2 further takeovers in the lock-audit log were unit-test
-fixtures and are excluded by the same rule as the trajectory metrics, reported
-separately as `excluded_test_takeovers`)). All trajectory figures are all-time
-over the full 3,551-record log; the takeover count comes from the separate
-lock-audit `events.jsonl` (4,286 records) and is likewise a trailing
-`--limit`-window statistic. Reproduce with `acf retrospect --limit 4000`, not
-bare `acf retrospect`, whose default `--limit 200` reports a trailing window
-(currently 166 real actions, 97.59%) and is *not* comparable to the numbers
-above. Unit tests, zero deps.
+Battle-tested in daily multi-agent desktop operation. Current snapshot
+(`acf retrospect --limit 500`, 2026-12-07): the trailing window holds **406 real
+business actions — 95.57% success (388 succeeded / 18 failed / 0 blocked),
+123.3 ms average latency, 3,232 ms worst case, 44 slow actions, 0 lock
+takeovers**; 94 test-fixture records in the same window are excluded from the
+metrics by the same rule (`excluded_test_records`). Failure mix is diagnostic,
+not systemic: 9 × `target_unavailable` (target process restarted; the
+`title_hint` self-heal re-resolves once), 6 × `selector_required` (caller sent a
+semantic action without a selector), 2 × `element_not_found`, 1 × `unknown_key`.
+These figures are a trailing `--limit` window, not all-time — reproduce with the
+same flag; bare `acf retrospect` uses `--limit 200` and is not comparable.
+286 unit tests, zero deps.
 Windows-first: UIA/Win32 backends need Windows; other modules are pure stdlib
 and cross-platform. CI runs the suite on Ubuntu + Windows (see Known limitations).
 
 ## Known limitations
 
+- The external `cua-driver` is a black box: it may use physical input and call
+  `SetForegroundWindow` itself. ACF cannot prevent that, only detect it
+  afterwards and hand the foreground back (`details.no_raise.foreground_released`).
+  A driver that stops answering (observed on `get_accessibility_tree`) can stall
+  a call for the full retry budget; `peek_cloudpc_screen` now validates its mode
+  before ever starting the driver, but a hung driver is still a driver problem.
 - Win32/UIA backends, offscreen capture and virtual-desktop isolation are
   Windows-only; on other OSes the package imports but window-touching calls
   refuse to run.

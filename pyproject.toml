@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-control-fabric"
-version = "0.5.2"
+version = "0.6.0"
 description = "Focus-safe, zero-dependency Windows background desktop control & MCP server for AI agents."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,3 +17,4 @@ acf = "agent_control_fabric.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
